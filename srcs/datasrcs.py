@@ -89,7 +89,7 @@ srcdict = { \
 'csl_weekly'                : csl.CSLWeekly, \
 'csl_extraordinary'         : csl.CSLExtraordinary, \
 'bis'                       : bis.BIS, \
-'mizoram'                   : mizoram.Mizoram, \
+'mizoram'                   : mizoram.MizoramNew, \
 'rsa'                       : rsa.RajasthanStateArchive, \
 'manipur'                   : manipur.ManipurNew, \
 'ladakh'                    : ladakh.Ladakh, \

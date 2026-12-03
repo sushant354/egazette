@@ -13,3 +13,7 @@ website/data/
 .env.*
 *.env
 !deploy/env.example
+
+# logs
+*.log
+log/
