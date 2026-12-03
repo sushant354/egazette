@@ -1,7 +1,11 @@
 import os
 import re
+import json
+import datetime
 import urllib.parse
 from http.cookiejar import CookieJar
+
+import numbr
 
 from .basegazette import BaseGazette
 from ..utils import utils
@@ -186,8 +190,101 @@ class Mizoram(BaseGazette):
         return None
 
 
+# New site (JSON API). Registered as 'mizoram' in datasrcs; the old class above
+# is kept for reference, the old site has no data after 2024.
+class MizoramNew(BaseGazette):
+    PER_PAGE = 100
+    # new site's type -> type name in relpaths of the old site (keeps relpaths stable)
+    TYPE_MAP = {'regular': 'General', 'extraordinary': 'Extra Ordinary'}
 
-        
+    def __init__(self, name, storage_manager):
+        BaseGazette.__init__(self, name, storage_manager)
+        self.baseurl = 'https://egazette.mizoram.gov.in'
+        self.api_url = urllib.parse.urljoin(self.baseurl, '/api/gazettes')
 
+    def get_volume(self, volume):
+        # new site has roman volumes (XXXIX), old site had numbers (39).
+        # Falls back to the original string if it is not a valid roman numeral.
+        v = str(volume).strip()
+        num = numbr.romanToInt(v)
+        return v if num is None else str(num)
 
+    def sync(self, fromdate, todate, event):
+        newdownloads = []
+        for year in range(fromdate.year, todate.year + 1):
+            if event.is_set():
+                self.logger.warning('Exiting prematurely as timer event is set.')
+                break
+            self.logger.info('Year %s', year)
+            dls = self.download_oneyear(os.path.join(self.name, str(year)), year, fromdate, todate)
+            self.logger.info('Got %d gazettes for year %s.' % (len(dls), year))
+            newdownloads.extend(dls)
+        return newdownloads
 
+    def get_records(self, year):
+        records = []
+        page = 1
+        while True:
+            params = {'status': 'published', 'year': year, 'per_page': self.PER_PAGE, 'page': page}
+            url = self.api_url + '?' + urllib.parse.urlencode(params)
+            response = self.download_url(url, headers = {'Accept': 'application/json'})
+            try:
+                result = json.loads(response.webpage)['gazettes']
+            except Exception:
+                self.logger.warning('Unable to get/parse %s', url)
+                break
+            records.extend(result['data'])
+            if page >= result['last_page']:
+                break
+            page += 1
+        return records
+
+    def get_metainfo(self, record, gztype, year):
+        metainfo = utils.MetaInfo()
+        # same gznum format as the old site
+        metainfo.set_gznum('Volume No %s/Issue No %s of %s' % (self.get_volume(record['volume_no']), record['issue_no'], year))
+        metainfo.set_title(record['subject'])
+        metainfo.set_gztype(gztype)
+        metainfo.set_year(year)
+        metainfo.set_date(datetime.datetime.strptime(record['issue_date'], '%Y-%m-%d').date())
+        if record.get('category'):
+            metainfo.set_field('category', record['category']['name'])
+        depts = [d['name'] for d in record.get('departments') or []]
+        if depts:
+            metainfo.set_department(', '.join(depts))
+        return metainfo
+
+    def download_oneyear(self, relpath, year, fromdate = None, todate = None):
+        newdls = []
+        used = set()
+
+        # lowest id first so that a clashing name stays stable across runs
+        for record in sorted(self.get_records(year), key = lambda r: r['id']):
+            media = record.get('media')
+            if not media or not media.get('path'):
+                self.logger.warning('No pdf for gazette id %s, skipping.', record['id'])
+                continue
+            gztype = self.TYPE_MAP.get(record['type'])
+            if gztype is None:
+                self.logger.warning('Unknown type %s for id %s', record['type'], record['id'])
+                continue
+
+            filename = '%s-%s-%s-%s' % (gztype, self.get_volume(record['volume_no']), record['issue_no'], year)
+            # (type, volume, issue, year) is not unique on the site
+            if filename in used:
+                filename = '%s-%s' % (filename, record['id'])
+            used.add(filename)
+
+            # name is decided on the whole year above, so it stays stable for partial ranges
+            issue_date = datetime.datetime.strptime(record['issue_date'], '%Y-%m-%d').date()
+            if fromdate and issue_date < fromdate.date():
+                continue
+            if todate and issue_date > todate.date():
+                continue
+
+            tmprel = os.path.join(relpath, filename)
+            gurl   = urllib.parse.urljoin(self.baseurl, media['path'])
+            metainfo = self.get_metainfo(record, gztype, year)
+            if self.save_gazette(relurl = tmprel, gurl = gurl, metainfo = metainfo):
+                newdls.append(tmprel)
+        return newdls
